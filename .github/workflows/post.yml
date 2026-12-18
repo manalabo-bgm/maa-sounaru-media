@@ -1,0 +1,48 @@
+name: post
+on:
+  schedule:
+    - cron: "0 10 * * *"   # 19:00 日本時間（GitHub の都合で数分〜十数分遅れることがある）
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "日付 YYYY-MM-DD（空なら今日）"
+        required: false
+      dry:
+        description: "試運転（公開しない）"
+        type: boolean
+        default: true
+      only:
+        description: "ig / threads（空なら両方）"
+        required: false
+concurrency:
+  group: post
+  cancel-in-progress: false
+permissions:
+  contents: write
+jobs:
+  post:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: post
+        env:
+          IG_ACCESS_TOKEN: ${{ secrets.IG_ACCESS_TOKEN }}
+          THREADS_ACCESS_TOKEN: ${{ secrets.THREADS_ACCESS_TOKEN }}
+          IN_DATE: ${{ inputs.date }}
+          IN_DRY: ${{ inputs.dry }}
+          IN_ONLY: ${{ inputs.only }}
+        run: |
+          args=()
+          if [ -n "$IN_DATE" ]; then args+=(--date "$IN_DATE" --force); fi
+          if [ "$IN_DRY" = "true" ]; then args+=(--dry); fi
+          if [ "$IN_ONLY" = "ig" ] || [ "$IN_ONLY" = "threads" ]; then args+=(--only "$IN_ONLY"); fi
+          python3 post.py "${args[@]}"
+      - name: save log
+        if: always()
+        run: |
+          if [ -n "$(git status --porcelain posted.json 2>/dev/null)" ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add posted.json && git commit -m "posted $(TZ=Asia/Tokyo date +%F)" && git push
+          fi
