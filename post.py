@@ -1,11 +1,14 @@
-"""その日の回を Instagram（リール）と Threads に投稿する。GitHub Actions から毎日 19:00（日本時間）に呼ばれる。
+"""その日の回を Instagram（リール）と Threads に、19:00（日本時間）以降に1回だけ投稿する。
+
+GitHub Actions の定時実行は数時間遅れることがある（12/18・12/19 は5〜6時間遅れ）。そこで昼から夜まで何度も呼び、
+17時より前なら何もせず終わる／17:00〜19:00 なら 19:00 まで待つ／19:00 を過ぎていればすぐ投稿、とする。
 
   python post.py                 # 今日（日本時間）の回を投稿
   python post.py --dry           # 入れ物（コンテナ）を作って処理完了まで待つだけ。公開しない
   python post.py --date 2026-12-21 --only threads
 
 - schedule.json の enabled が false の間は、--dry 以外は何もしない。
-- posted.json に投稿済みを記録し、同じ日に二度は投稿しない。
+- posted.json に投稿済みを記録し、さらに投稿の直前にアカウント側の最近の投稿も見て、同じ回を二度は投稿しない。
 - トークンは環境変数 IG_ACCESS_TOKEN / THREADS_ACCESS_TOKEN（GitHub Secrets）。画面には出さない。
 """
 import argparse, datetime as dt, json, os, sys, time, urllib.parse, urllib.request, urllib.error
@@ -37,6 +40,19 @@ def call(method, url, token, params=None):
         except Exception:
             msg = ""
         raise RuntimeError(f"HTTP {e.code}: {msg}") from None
+
+
+def already(name, item):
+    """同じ回が最近の投稿にあればそのIDを返す（記録に失敗した後の二重投稿を防ぐ）。読めない時は例外＝投稿しない"""
+    if name == "ig":
+        url, key, text, tok = f"{IG_API}/{IG_USER_ID}/media", "caption", item["ig_caption"], os.environ["IG_ACCESS_TOKEN"]
+    else:
+        url, key, text, tok = f"{TH_API}/me/threads", "text", item["threads_text"], os.environ["THREADS_ACCESS_TOKEN"]
+    head = text.split("\n")[0].strip()
+    for m in call("GET", url, tok, {"fields": "id," + key, "limit": 15})["data"]:
+        if (m.get(key) or "").split("\n")[0].strip() == head:
+            return m["id"]
+    return None
 
 
 def wait(get_status, label):
@@ -80,7 +96,7 @@ def main():
     ap.add_argument("--date")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--only", choices=["ig", "threads"])
-    ap.add_argument("--force", action="store_true", help="18:50 より前でも投稿する")
+    ap.add_argument("--force", action="store_true", help="19:00 より前でも投稿する")
     a = ap.parse_args()
 
     now = dt.datetime.now(JST)
@@ -91,13 +107,20 @@ def main():
     item = next((x for x in sched["items"] if x["date"] == date), None)
     if not item:
         print(f"{date} の予定なし"); return
-    if not a.dry and not a.force and date == now.strftime("%Y-%m-%d") and now.strftime("%H:%M") < "18:50":
-        print("18:50 前なので投稿しない（--force で上書き）"); return
-
     url = f"https://raw.githubusercontent.com/{REPO}/main/{item['video']}"
     log_path = os.path.join(HERE, "posted.json")
     log = json.load(open(log_path, encoding="utf-8")) if os.path.exists(log_path) else {}
     done = log.setdefault(date, {})
+    if not a.dry and not a.force:
+        if date != now.strftime("%Y-%m-%d"):
+            print("今日の回ではないので投稿しない（--force で上書き）"); return
+        if all(done.get(n) for n in ("ig", "threads") if a.only in (None, n)):
+            print("投稿済み"); return
+        left = (now.replace(hour=19, minute=0, second=0, microsecond=0) - now).total_seconds()
+        if left > 2 * 3600:
+            print("17:00 前なので終わる（あとの実行が投稿する）"); return
+        if left > 0:
+            print(f"19:00 まで {int(left // 60)} 分待つ", flush=True); time.sleep(left + 1)
     failed = False
     for name, fn in (("ig", post_ig), ("threads", post_threads)):
         if a.only and a.only != name:
@@ -105,6 +128,10 @@ def main():
         if done.get(name) and not a.dry:
             print(f"{name}: 投稿済み（{done[name]}）"); continue
         try:
+            pid = already(name, item)
+            if pid and not a.dry:
+                print(f"{name}: アカウントに投稿済み（{pid}）"); done[name] = pid
+                json.dump(log, open(log_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1); continue
             pid = fn(item, url, a.dry)
             print(f"{name}: {'試運転OK' if a.dry else '投稿'} {pid}")
             if not a.dry:
