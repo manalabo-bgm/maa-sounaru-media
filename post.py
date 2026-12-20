@@ -123,7 +123,7 @@ def main():
             now = dt.datetime.now(JST)
             h, m = map(int, item["time"].split(":"))
             left = (now.replace(hour=h, minute=m, second=0, microsecond=0) - now).total_seconds()
-            if left > 2 * 3600:
+            if left > 5 * 3600:   # 定時実行は来る時刻が読めないので、5時間前までに来たら待つ
                 print(f"{slot}: まだ先なので終わる（あとの実行が投稿する）"); break
             if left > 0:
                 print(f"{slot}: {int(left // 60)} 分待つ", flush=True); time.sleep(left + 1)
