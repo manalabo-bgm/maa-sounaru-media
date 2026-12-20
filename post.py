@@ -1,7 +1,7 @@
-"""その日の回を Instagram（リール）と Threads に、19:00（日本時間）以降に1回だけ投稿する。
+"""その日の回を Instagram（リール）と Threads に、予定の時刻（schedule.json の time・日本時間）以降に1回ずつ投稿する。1日に何本でもよい。
 
-GitHub Actions の定時実行は数時間遅れることがある（12/18・12/19 は5〜6時間遅れ）。そこで昼から夜まで何度も呼び、
-17時より前なら何もせず終わる／17:00〜19:00 なら 19:00 まで待つ／19:00 を過ぎていればすぐ投稿、とする。
+GitHub Actions の定時実行は数時間遅れることがある（12/18・12/19 は5〜6時間遅れ）。そこで朝から夜まで何度も呼び、
+予定の2時間より前なら何もせず終わる／2時間以内ならその時刻まで待つ／過ぎていればすぐ投稿、とする。
 
   python post.py                 # 今日（日本時間）の回を投稿
   python post.py --dry           # 入れ物（コンテナ）を作って処理完了まで待つだけ。公開しない
@@ -96,7 +96,7 @@ def main():
     ap.add_argument("--date")
     ap.add_argument("--dry", action="store_true")
     ap.add_argument("--only", choices=["ig", "threads"])
-    ap.add_argument("--force", action="store_true", help="19:00 より前でも投稿する")
+    ap.add_argument("--force", action="store_true", help="予定の時刻より前でも投稿する")
     a = ap.parse_args()
 
     now = dt.datetime.now(JST)
@@ -104,42 +104,47 @@ def main():
     sched = json.load(open(os.path.join(HERE, "schedule.json"), encoding="utf-8"))
     if not sched.get("enabled") and not a.dry:
         print("enabled=false のため投稿しない"); return
-    item = next((x for x in sched["items"] if x["date"] == date), None)
-    if not item:
+    items = sorted((x for x in sched["items"] if x["date"] == date), key=lambda x: x["time"])
+    if not items:
         print(f"{date} の予定なし"); return
-    url = f"https://raw.githubusercontent.com/{REPO}/main/{item['video']}"
+    if not a.dry and not a.force and date != now.strftime("%Y-%m-%d"):
+        print("今日の回ではないので投稿しない（--force で上書き）"); return
+
     log_path = os.path.join(HERE, "posted.json")
     log = json.load(open(log_path, encoding="utf-8")) if os.path.exists(log_path) else {}
-    done = log.setdefault(date, {})
-    if not a.dry and not a.force:
-        if date != now.strftime("%Y-%m-%d"):
-            print("今日の回ではないので投稿しない（--force で上書き）"); return
-        if all(done.get(n) for n in ("ig", "threads") if a.only in (None, n)):
-            print("投稿済み"); return
-        left = (now.replace(hour=19, minute=0, second=0, microsecond=0) - now).total_seconds()
-        if left > 2 * 3600:
-            print("17:00 前なので終わる（あとの実行が投稿する）"); return
-        if left > 0:
-            print(f"19:00 まで {int(left // 60)} 分待つ", flush=True); time.sleep(left + 1)
+    names = [n for n in ("ig", "threads") if a.only in (None, n)]
     failed = False
-    for name, fn in (("ig", post_ig), ("threads", post_threads)):
-        if a.only and a.only != name:
-            continue
-        if done.get(name) and not a.dry:
-            print(f"{name}: 投稿済み（{done[name]}）"); continue
-        try:
-            pid = already(name, item)
-            if pid and not a.dry:
-                print(f"{name}: アカウントに投稿済み（{pid}）"); done[name] = pid
-                json.dump(log, open(log_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1); continue
-            pid = fn(item, url, a.dry)
-            print(f"{name}: {'試運転OK' if a.dry else '投稿'} {pid}")
-            if not a.dry:
-                done[name] = pid
-                json.dump(log, open(log_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
-        except Exception as e:
-            failed = True
-            print(f"{name}: 失敗 {e}")
+    for item in items:
+        slot = f"{date} {item['time']}"
+        done = log.setdefault(slot, {})
+        if not a.dry and all(done.get(n) for n in names):
+            print(f"{slot}: 投稿済み"); continue
+        if not a.dry and not a.force:
+            now = dt.datetime.now(JST)
+            h, m = map(int, item["time"].split(":"))
+            left = (now.replace(hour=h, minute=m, second=0, microsecond=0) - now).total_seconds()
+            if left > 2 * 3600:
+                print(f"{slot}: まだ先なので終わる（あとの実行が投稿する）"); break
+            if left > 0:
+                print(f"{slot}: {int(left // 60)} 分待つ", flush=True); time.sleep(left + 1)
+        url = f"https://raw.githubusercontent.com/{REPO}/main/{item['video']}"
+        for name in names:
+            fn = post_ig if name == "ig" else post_threads
+            if done.get(name) and not a.dry:
+                print(f"{name}: 投稿済み（{done[name]}）"); continue
+            try:
+                pid = already(name, item)
+                if pid and not a.dry:
+                    print(f"{name}: アカウントに投稿済み（{pid}）")
+                else:
+                    pid = fn(item, url, a.dry)
+                    print(f"{slot} {name}: {'試運転OK' if a.dry else '投稿'} {pid}")
+                if not a.dry:
+                    done[name] = pid
+                    json.dump(log, open(log_path, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+            except Exception as e:
+                failed = True
+                print(f"{slot} {name}: 失敗 {e}")
     if failed:
         sys.exit(1)
 
