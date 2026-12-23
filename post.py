@@ -78,8 +78,11 @@ def post_ig(item, url, dry):
 
 def post_threads(item, url, dry):
     tok = os.environ["THREADS_ACCESS_TOKEN"]
-    c = call("POST", f"{TH_API}/me/threads", tok, dict(
-        media_type="VIDEO", video_url=url, text=item["threads_text"]))["id"]
+    if item.get("kind") == "text":     # 文章だけの投稿（Threads のみ）
+        p = dict(media_type="TEXT", text=item["threads_text"])
+    else:
+        p = dict(media_type="VIDEO", video_url=url, text=item["threads_text"])
+    c = call("POST", f"{TH_API}/me/threads", tok, p)["id"]
     def st():
         r = call("GET", f"{TH_API}/{c}", tok, {"fields": "status,error_message"})
         if r.get("error_message"):
@@ -112,9 +115,12 @@ def main():
 
     log_path = os.path.join(HERE, "posted.json")
     log = json.load(open(log_path, encoding="utf-8")) if os.path.exists(log_path) else {}
-    names = [n for n in ("ig", "threads") if a.only in (None, n)]
+    t0 = time.time()
     failed = False
     for item in items:
+        names = [n for n in (("threads",) if item.get("kind") == "text" else ("ig", "threads")) if a.only in (None, n)]
+        if not names:
+            continue
         slot = f"{date} {item['time']}"
         done = log.setdefault(slot, {})
         if not a.dry and all(done.get(n) for n in names):
@@ -125,9 +131,11 @@ def main():
             left = (now.replace(hour=h, minute=m, second=0, microsecond=0) - now).total_seconds()
             if left > 5 * 3600:   # 定時実行は来る時刻が読めないので、5時間前までに来たら待つ
                 print(f"{slot}: まだ先なので終わる（あとの実行が投稿する）"); break
+            if time.time() - t0 + left > 5.3 * 3600:   # workflow の上限（340分）までに終わらない待ちはしない
+                print(f"{slot}: この実行では待ちきれないので終わる（あとの実行が投稿する）"); break
             if left > 0:
                 print(f"{slot}: {int(left // 60)} 分待つ", flush=True); time.sleep(left + 1)
-        url = f"https://raw.githubusercontent.com/{REPO}/main/{item['video']}"
+        url = f"https://raw.githubusercontent.com/{REPO}/main/{item['video']}" if item.get("video") else None
         for name in names:
             fn = post_ig if name == "ig" else post_threads
             if done.get(name) and not a.dry:
